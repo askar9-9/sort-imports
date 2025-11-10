@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -16,8 +17,28 @@ import (
 )
 
 func main() {
-	// Read module path from go.mod
-	modulePath, err := readModulePath("go.mod")
+	// Parse command-line flags
+	var dir string
+	var ignoreDirs string
+	flag.StringVar(&dir, "dir", ".", "Directory to scan for Go files")
+	flag.StringVar(&ignoreDirs, "ignore", "", "Comma-separated list of directories to ignore (e.g., vendor,testdata)")
+	flag.Parse()
+
+	// Parse ignored directories into a map for quick lookup
+	ignoreMap := make(map[string]bool)
+	if ignoreDirs != "" {
+		for _, d := range strings.Split(ignoreDirs, ",") {
+			ignoreMap[strings.TrimSpace(d)] = true
+		}
+	}
+
+	// Find and read module path from go.mod
+	goModPath, err := findGoMod(dir)
+	if err != nil {
+		logStderr("find go.mod:", err)
+		os.Exit(2)
+	}
+	modulePath, err := readModulePath(goModPath)
 	if err != nil {
 		logStderr("read module path:", err)
 		os.Exit(2)
@@ -32,12 +53,17 @@ func main() {
 
 	modified := []string{}
 
-	// Walk the internal directory and process .go files
-	err = filepath.WalkDir("internal", func(path string, d fs.DirEntry, err error) error {
+	// Walk the specified directory and process .go files
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
+			// Check if this directory should be ignored
+			// Try both the directory name and the full path
+			if ignoreMap[d.Name()] || ignoreMap[path] {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(path, ".go") {
@@ -157,6 +183,31 @@ func main() {
 	for _, m := range modified {
 		fmt.Println(m)
 	}
+}
+
+// findGoMod searches for go.mod starting from the given directory and walking up.
+func findGoMod(startDir string) (string, error) {
+	absDir, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", err
+	}
+
+	currentDir := absDir
+	for {
+		goModPath := filepath.Join(currentDir, "go.mod")
+		if _, err := os.Stat(goModPath); err == nil {
+			return goModPath, nil
+		}
+
+		parentDir := filepath.Dir(currentDir)
+		if parentDir == currentDir {
+			// Reached the root directory
+			break
+		}
+		currentDir = parentDir
+	}
+
+	return "", fmt.Errorf("go.mod not found in %s or any parent directory", absDir)
 }
 
 // readModulePath reads the module path from the given go.mod file.
